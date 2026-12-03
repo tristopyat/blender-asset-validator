@@ -2,7 +2,17 @@
 
 A lightweight Blender add-on for validating and fixing selected static-mesh assets before export to a game engine.
 
-![Asset Validator panel](screenshots/asset_validator_panel_ru.png)
+## Interface Languages
+
+The add-on includes English and Russian interface languages.
+
+### English
+
+![Asset Validator English interface](screenshots/asset_validator_panel_en.png)
+
+### Russian
+
+![Asset Validator Russian interface](screenshots/asset_validator_panel_ru.png)
 
 ## Features
 
