@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Asset Validator",
     "author": "tristapyat",
-    "version": (1, 5, 1),
+    "version": (1, 7, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > Asset Tools",
     "description": "Validates and fixes selected meshes before export",
@@ -10,6 +10,7 @@ bl_info = {
 
 
 import bpy
+import os
 
 
 validation_results = []
@@ -19,6 +20,13 @@ problem_object_names = []
 TRANSLATIONS = {
     "EN": {
         "language": "Language",
+        "name_prefix":"Required Prefix",
+        "check_name_prefix": "Check Name Prefix",
+        "export_folder": "Export Folder",
+        "export_selected_fbx": "Export Selected FBX",
+        "export_description": "Export each selected mesh as a separate FBX file",
+        "export_folder_missing": "Choose an export folder",
+        "export_complete": "FBX files exported",
         "validate_selected": "Validate Selected",
         "select_problem_objects": "Select Problem Objects",
         "apply_transforms": "Apply Rotation and Scale",
@@ -33,10 +41,10 @@ TRANSLATIONS = {
         "apply_description":
             "Applies Rotation and Scale to selected meshes",
         "fix_description":
-            "Adds SM_ and replaces spaces with underscores",
+            "Adds the required prefix and replaces spaces with underscores",
 
         "name_prefix_problem":
-            "name does not start with SM_",
+            'name does not start with "{prefix}"',
         "space_problem":
             "name contains spaces",
         "scale_problem":
@@ -83,6 +91,13 @@ TRANSLATIONS = {
 
     "RU": {
         "language": "Язык",
+        "name_prefix": "Обязательный префикс",
+        "check_name_prefix": "Проверять префикс имени",
+        "export_folder": "Папка экспорта",
+        "export_selected_fbx": "Экспортировать выбранные FBX",
+        "export_description": "Экспортировать каждый выбранный меш в отдельный FBX-файл",
+        "export_folder_missing": "Выберите папку экспорта",
+        "export_complete": "Экспортировано FBX-файлов",
         "validate_selected": "Проверить выделенные",
         "select_problem_objects": "Выделить проблемные",
         "apply_transforms": "Применить Rotation и Scale",
@@ -97,10 +112,10 @@ TRANSLATIONS = {
         "apply_description":
             "Применяет Rotation и Scale к выделенным мешам",
         "fix_description":
-            "Добавляет SM_ и заменяет пробелы на подчёркивания",
+            "Добавляет обязательный префикс и заменяет пробелы на подчёркивания",
 
         "name_prefix_problem":
-            "имя не начинается с SM_",
+            'имя не начинается с "{prefix}"',
         "space_problem":
             "в имени есть пробел",
         "scale_problem":
@@ -149,6 +164,7 @@ TRANSLATIONS = {
 
 def tr(context, key):
     language = "EN"
+    prefix= "SM_"
 
     if context is not None and context.scene is not None:
         language = getattr(
@@ -156,19 +172,28 @@ def tr(context, key):
             "asset_validator_language",
             "EN"
         )
+        prefix = getattr(context.scene, "asset_validator_name_prefix", "SM_").strip()
 
-    return TRANSLATIONS[language][key]
+    return TRANSLATIONS[language][key].format(prefix=prefix)
 
 
-def language_changed(self, context):
+def settings_changed(self, context):
     validation_results.clear()
     problem_object_names.clear()
 
 
-def get_object_problems(obj):
+def get_object_problems(obj, context):
     problems = []
 
-    if not obj.name.startswith("SM_"):
+    required_prefix = (
+        context.scene.asset_validator_name_prefix.strip()
+    )
+
+    if (
+        context.scene.asset_validator_check_name_prefix
+        and required_prefix
+        and not obj.name.startswith(required_prefix)
+    ):
         problems.append("name_prefix_problem")
 
     if " " in obj.name:
@@ -208,7 +233,7 @@ class ASSET_OT_validate_selected(bpy.types.Operator):
                 continue
 
             checked_count += 1
-            problems = get_object_problems(obj)
+            problems = get_object_problems(obj, context)
 
             if problems:
                 failed_count += 1
@@ -421,6 +446,11 @@ class ASSET_OT_fix_names(bpy.types.Operator):
                 tr(context, "no_mesh_selected")
             )
             return {"CANCELLED"}
+        
+        required_prefix = (
+            context.scene.asset_validator_name_prefix.strip()
+        )
+        
 
         renamed_count = 0
 
@@ -428,8 +458,11 @@ class ASSET_OT_fix_names(bpy.types.Operator):
             old_name = obj.name
             new_name = old_name.replace(" ", "_")
 
-            if not new_name.startswith("SM_"):
-                new_name = f"SM_{new_name}"
+            if (
+                required_prefix
+                and not new_name.startswith(required_prefix)
+            ):
+                new_name = f"{required_prefix}{new_name}"
 
             if new_name != old_name:
                 obj.name = new_name
@@ -452,7 +485,96 @@ class ASSET_OT_fix_names(bpy.types.Operator):
 
         return {"FINISHED"}
 
+class ASSET_OT_export_fbx(bpy.types.Operator):
+    bl_idname = "asset.export_fbx"
+    bl_label = "Export Selected FBX"
 
+    @classmethod
+    def description(cls, context, properties):
+        return tr(context, "export_description")
+
+    def execute(self, context):
+        if context.mode != "OBJECT":
+            self.report(
+                {"WARNING"},
+                tr(context, "object_mode_required")
+            )
+            return {"CANCELLED"}
+        selected_meshes = [
+            obj
+            for obj in context.selected_objects
+            if obj.type == "MESH"
+        ]
+        if not selected_meshes:
+            self.report(
+                {"WARNING"},
+                tr(context, "no_mesh_selected")
+            )
+            return {"CANCELLED"}
+        export_path = (
+            context.scene.asset_validator_export_path.strip()
+        )
+
+        if not export_path:
+            self.report(
+                {"WARNING"},
+                tr(context, "export_folder_missing")
+            )
+            return {"CANCELLED"}
+
+        export_directory = bpy.path.abspath(export_path)
+        
+        os.makedirs(
+            export_directory,
+            exist_ok=True
+        )
+        original_selected = list(context.selected_objects)
+        original_active = context.view_layer.objects.active
+        
+        exported_count = 0
+
+        for obj in selected_meshes:
+            bpy.ops.object.select_all(action="DESELECT")
+            obj.select_set(True)
+            context.view_layer.objects.active = obj
+            file_name = (
+                f"{bpy.path.clean_name(obj.name)}.fbx"
+            )
+
+            file_path = os.path.join(
+                export_directory,
+                file_name
+            )
+            
+            bpy.ops.export_scene.fbx(
+                    filepath=file_path,
+                    use_selection=True,
+                    object_types={"MESH"},
+                    use_mesh_modifiers=True,
+                    mesh_smooth_type="FACE",
+                    apply_unit_scale=True,
+                    bake_anim=False,
+                    axis_forward="-Y",
+                    axis_up="Z",
+                )
+
+            exported_count += 1
+        
+        bpy.ops.object.select_all(action="DESELECT")
+
+        for selected_obj in original_selected:
+            selected_obj.select_set(True)
+
+        if original_active is not None:
+            context.view_layer.objects.active = original_active
+            
+        self.report(
+            {"INFO"},
+            f"{tr(context, 'export_complete')}: {exported_count}"
+        )
+
+        return {"FINISHED"}
+    
 class ASSET_PT_validator_panel(bpy.types.Panel):
     bl_label = "Asset Validator"
     bl_idname = "ASSET_PT_validator_panel"
@@ -467,6 +589,12 @@ class ASSET_PT_validator_panel(bpy.types.Panel):
             context.scene,
             "asset_validator_language",
             text=tr(context, "language")
+        )
+        layout.prop(context.scene, "asset_validator_name_prefix", text=tr(context, "name_prefix"))
+        layout.prop(
+            context.scene,
+            "asset_validator_check_name_prefix",
+            text=tr(context, "check_name_prefix")
         )
 
         layout.separator()
@@ -506,6 +634,19 @@ class ASSET_PT_validator_panel(bpy.types.Panel):
             layout.label(
                 text=tr(context, "validation_not_run")
             )
+            
+        layout.separator()
+
+        layout.prop(
+            context.scene,
+            "asset_validator_export_path",
+            text=tr(context, "export_folder")
+        )
+        layout.operator(
+            "asset.export_fbx",
+            text=tr(context, "export_selected_fbx"),
+            icon="EXPORT"
+        )
 
 
 classes = (
@@ -513,6 +654,7 @@ classes = (
     ASSET_OT_select_problem_objects,
     ASSET_OT_apply_transforms,
     ASSET_OT_fix_names,
+    ASSET_OT_export_fbx,
     ASSET_PT_validator_panel,
 )
 
@@ -538,12 +680,47 @@ def register():
                 ),
             ),
             default="EN",
-            update=language_changed,
+            update=settings_changed,
         )
     )
-
-
+    
+    bpy.types.Scene.asset_validator_name_prefix = (bpy.props.StringProperty(name="Required Prefix",
+    description="Prefix required at the beginning of every mesh name", default="SM_",
+    maxlen=32,
+    update=settings_changed))
+    
+    bpy.types.Scene.asset_validator_check_name_prefix = (
+        bpy.props.BoolProperty(
+            name="Check Name Prefix",
+            description="Check whether mesh names start with the required prefix",
+            default=True,
+            update=settings_changed,
+        )
+    )
+    bpy.types.Scene.asset_validator_export_path = (
+    bpy.props.StringProperty(
+        name="Export Folder",
+        description="Folder for exported FBX files",
+        subtype="DIR_PATH",
+        default="",))
+    
 def unregister():
+    if hasattr(
+        bpy.types.Scene,
+        "asset_validator_export_path"
+    ):
+        del bpy.types.Scene.asset_validator_export_path
+    
+    if hasattr(
+        bpy.types.Scene,
+        "asset_validator_check_name_prefix"
+    ):
+        del bpy.types.Scene.asset_validator_check_name_prefix
+    if hasattr(
+        bpy.types.Scene,
+        "asset_validator_name_prefix"
+    ):
+        del bpy.types.Scene.asset_validator_name_prefix
     if hasattr(
         bpy.types.Scene,
         "asset_validator_language"
@@ -553,6 +730,5 @@ def unregister():
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 
-
 if __name__ == "__main__":
-    register()
+    register() 
